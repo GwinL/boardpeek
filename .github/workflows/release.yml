@@ -1,0 +1,37 @@
+# 推送 v 開頭的版本標籤（例如 v0.3）時，在 Windows 上編譯、檢查，並發佈下載檔
+name: release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 編譯
+        shell: pwsh
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /out:BoardPeek.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll src\Core.cs src\App.cs
+          if ($LASTEXITCODE) { exit 1 }
+      - name: 在 Windows 上試跑
+        shell: pwsh
+        run: |
+          $p = Start-Process .\BoardPeek.exe -ArgumentList '--selftest' -PassThru -Wait
+          if ($p.ExitCode) { Get-Content selftest-error.txt; exit 1 }
+      - name: 打包並發佈
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory BoardPeek | Out-Null
+          Copy-Item BoardPeek.exe, README.md BoardPeek
+          Compress-Archive BoardPeek BoardPeek.zip
+          gh release create $env:GITHUB_REF_NAME BoardPeek.zip --repo $env:GITHUB_REPOSITORY --title "BoardPeek $env:GITHUB_REF_NAME" --generate-notes
