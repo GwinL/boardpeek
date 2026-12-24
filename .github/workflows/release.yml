@@ -31,7 +31,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $v = [Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD\BoardPeek.exe").FileVersion -replace '\.0$', ''
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { Write-Error "版本不一致：程式是 $v，標籤是 $env:GITHUB_REF_NAME"; exit 1 }
+          $hash = (Get-FileHash BoardPeek.exe -Algorithm SHA256).Hash
+          [IO.File]::WriteAllText("$PWD\version.txt", "$v`n$hash`n")
           New-Item -ItemType Directory BoardPeek | Out-Null
           Copy-Item BoardPeek.exe, README.md BoardPeek
           Compress-Archive BoardPeek BoardPeek.zip
-          gh release create $env:GITHUB_REF_NAME BoardPeek.zip --repo $env:GITHUB_REPOSITORY --title "BoardPeek $env:GITHUB_REF_NAME" --generate-notes
+          gh release create $env:GITHUB_REF_NAME BoardPeek.zip BoardPeek.exe version.txt --repo $env:GITHUB_REPOSITORY --title "BoardPeek $env:GITHUB_REF_NAME" --generate-notes

@@ -17,7 +17,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("BoardPeek")]
-[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 
 namespace BoardPeek
 {
@@ -315,12 +315,12 @@ namespace BoardPeek
     class MainWindow : Form
     {
         public readonly Label Status = new Label();
-        public readonly Button Demo = new Button(), Adjust = new Button(), Reset = new Button(), Folder = new Button();
+        public readonly Button Demo = new Button(), Adjust = new Button(), Reset = new Button(), Folder = new Button(), UpdateButton = new Button();
         public MainWindow(Icon icon)
         {
             float k; using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
             Func<double, int> d = v => (int)(v * k);
-            Text = "BoardPeek 對手陣容 0.2.1"; Icon = icon; StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.None;
+            Text = "BoardPeek 對手陣容 " + Updater.Current; Icon = icon; StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; ClientSize = new Size(d(440), d(262));
             BackColor = Color.FromArgb(24, 27, 38); ForeColor = Color.FromArgb(244, 240, 228); Font = new Font(App.FontName, d(14), GraphicsUnit.Pixel);
             Status.SetBounds(d(20), d(18), d(400), d(54)); Status.Font = new Font(App.FontName, d(18), FontStyle.Bold, GraphicsUnit.Pixel); Status.ForeColor = Color.FromArgb(246, 196, 72); Status.Text = "啟動中";
@@ -334,7 +334,56 @@ namespace BoardPeek
                 all[i].FlatStyle = FlatStyle.Flat; all[i].BackColor = Color.FromArgb(52, 58, 80); all[i].FlatAppearance.BorderColor = Color.FromArgb(96, 102, 124);
                 Controls.Add(all[i]);
             }
+            UpdateButton.SetBounds(d(20), d(252), d(400), d(46)); UpdateButton.FlatStyle = FlatStyle.Flat; UpdateButton.Visible = false;
+            UpdateButton.BackColor = Color.FromArgb(246, 196, 72); UpdateButton.ForeColor = Color.FromArgb(24, 27, 38); UpdateButton.Font = new Font(App.FontName, d(16), FontStyle.Bold, GraphicsUnit.Pixel);
+            Controls.Add(UpdateButton);
+            grown = d(316);
         }
+        readonly int grown;
+        public void Offer(string version)
+        {
+            ClientSize = new Size(ClientSize.Width, grown);
+            UpdateButton.Text = "有新版 " + version + "，按這裡更新"; UpdateButton.Enabled = true; UpdateButton.Visible = true;
+        }
+    }
+
+    // 更新：只從 GitHub 發佈頁拿，按了按鈕才會下載和更換
+    static class Updater
+    {
+        const string Base = "https://github.com/GwinL/boardpeek/releases/";
+        public static string Current { get { return typeof(App).Assembly.GetName().Version.ToString(3); } }
+        static string ExePath { get { return Application.ExecutablePath; } }
+
+        static byte[] Get(string url)
+        {
+            var q = (HttpWebRequest)WebRequest.Create(url);
+            q.UserAgent = "BoardPeek/" + Current; q.Timeout = 15000; q.ReadWriteTimeout = 30000;
+            using (var r = q.GetResponse()) using (var s = r.GetResponseStream()) using (var m = new MemoryStream()) { s.CopyTo(m); return m.ToArray(); }
+        }
+        // version.txt 第一行是版本，第二行是檔案指紋（SHA-256）
+        public static bool Check(out string version, out string hash)
+        {
+            version = hash = "";
+            var lines = Encoding.UTF8.GetString(Get(Base + "latest/download/version.txt")).Split('\n');
+            Version v;
+            if (lines.Length < 2 || !Version.TryParse(lines[0].Trim(), out v)) return false;
+            version = v.ToString(); hash = lines[1].Trim();
+            return Regex.IsMatch(hash, "^[0-9A-Fa-f]{64}$") && v > new Version(Current);
+        }
+        // 下載、核對指紋、換掉自己。舊檔留成 .old，下次啟動才刪
+        public static void Install(string version, string hash)
+        {
+            byte[] data = Get(Base + "download/v" + version + "/BoardPeek.exe");
+            string got; using (var h = System.Security.Cryptography.SHA256.Create()) got = BitConverter.ToString(h.ComputeHash(data)).Replace("-", "");
+            if (!got.Equals(hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("下載的檔案不完整，請再試一次。");
+            string fresh = ExePath + ".new", old = ExePath + ".old";
+            File.WriteAllBytes(fresh, data);
+            if (File.Exists(old)) File.Delete(old);
+            File.Move(ExePath, old);
+            try { File.Move(fresh, ExePath); } catch (Exception) { File.Move(old, ExePath); throw; }
+        }
+        public static void Restart() { Process.Start(new ProcessStartInfo(ExePath) { UseShellExecute = false }); }
+        public static void CleanUp() { try { File.Delete(ExePath + ".old"); File.Delete(ExePath + ".new"); } catch (Exception) { } }
     }
 
     static class GameFiles
@@ -406,11 +455,13 @@ namespace BoardPeek
             window.Adjust.Click += (s, e) => Adjust();
             window.Reset.Click += (s, e) => { strip = new Strip(); strip.Save(); };
             window.Folder.Click += (s, e) => PickFolder();
+            window.UpdateButton.Click += (s, e) => ApplyUpdate();
             window.FormClosed += (s, e) => { quit = true; ExitThread(); };
             window.Show(); // 先讓視窗出現，再做其他事
             App.Note("視窗已開啟");
             Setup();
             new Thread(ReadLoop) { IsBackground = true }.Start();
+            new Thread(UpdateLoop) { IsBackground = true }.Start();
             timer.Tick += (s, e) => { try { Tick(); } catch (Exception x) { Fail(x); } };
             timer.Start();
         }
@@ -479,6 +530,45 @@ namespace BoardPeek
                 int n = log.Leaderboard().SelectMany(x => x).Count(r => !r.Me && log.Get(r.PlayerId) != null);
                 return (log.Duos ? "雙人" : "單人") + "英雄戰場進行中，已記下 " + n + " 位對手。";
             }
+        }
+
+        volatile string newVersion = "", newHash = "";
+        // 啟動時查一次，之後每 6 小時查一次。沒網路就安靜跳過
+        void UpdateLoop()
+        {
+            Updater.CleanUp();
+            while (!quit)
+            {
+                try
+                {
+                    string v, h;
+                    if (Updater.Check(out v, out h) && v != newVersion)
+                    {
+                        newVersion = v; newHash = h; App.Note("有新版 " + v);
+                        window.BeginInvoke((Action)(() => window.Offer(v)));
+                    }
+                }
+                catch (Exception x) { App.Note("這次沒查到更新：" + x.Message); }
+                Thread.Sleep(TimeSpan.FromHours(6));
+            }
+        }
+        void ApplyUpdate()
+        {
+            window.UpdateButton.Enabled = false; window.UpdateButton.Text = "更新中";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Updater.Install(newVersion, newHash);
+                    App.Note("已換成 " + newVersion + "，重新啟動");
+                    window.BeginInvoke((Action)(() => { Updater.Restart(); window.Close(); }));
+                }
+                catch (Exception x)
+                {
+                    App.Note("更新失敗：" + x);
+                    window.BeginInvoke((Action)(() => { window.Offer(newVersion); MessageBox.Show("這次沒有更新成功，目前的版本可以繼續用。\n\n" + x.Message, "BoardPeek"); }));
+                }
+            });
         }
 
         void ReadLoop()
@@ -597,7 +687,7 @@ namespace BoardPeek
             Directory.CreateDirectory(Home);
             try { if (!Win.SetProcessDpiAwarenessContext(new IntPtr(-4))) Win.SetProcessDPIAware(); } catch (EntryPointNotFoundException) { Win.SetProcessDPIAware(); }
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            Note("啟動 0.2.1，" + Environment.OSVersion + "，.NET " + Environment.Version);
+            Note("啟動 " + Updater.Current + "，" + Environment.OSVersion + "，.NET " + Environment.Version);
             Application.ThreadException += (s, e) => Crash(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Crash(e.ExceptionObject as Exception);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
