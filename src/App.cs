@@ -182,7 +182,7 @@ namespace BoardPeek
                 g.DrawString(r.Note, f2, d, new RectangleF(60 * u, y, 38 * u, 6 * u), sf);
             }
         }
-        static void Picture(Graphics g, GraphicsPath path, RectangleF box, Bitmap b)
+        public static void Picture(Graphics g, GraphicsPath path, RectangleF box, Bitmap b)
         {
             using (var bg = new SolidBrush(Color.FromArgb(52, 58, 80))) g.FillPath(bg, path);
             if (b == null) return;
@@ -315,13 +315,13 @@ namespace BoardPeek
     class MainWindow : Form
     {
         public readonly Label Status = new Label();
-        public readonly Button Demo = new Button(), Adjust = new Button(), Reset = new Button(), Folder = new Button(), UpdateButton = new Button();
+        public readonly Button Demo = new Button(), Adjust = new Button(), Reset = new Button(), Folder = new Button(), UpdateButton = new Button(), Duo = new Button();
         public MainWindow(Icon icon)
         {
             float k; using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
             Func<double, int> d = v => (int)(v * k);
             Text = "BoardPeek 對手陣容 " + Updater.Current; Icon = icon; StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.None;
-            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; ClientSize = new Size(d(440), d(262));
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; ClientSize = new Size(d(440), d(316));
             BackColor = Color.FromArgb(24, 27, 38); ForeColor = Color.FromArgb(244, 240, 228); Font = new Font(App.FontName, d(14), GraphicsUnit.Pixel);
             Status.SetBounds(d(20), d(18), d(400), d(54)); Status.Font = new Font(App.FontName, d(18), FontStyle.Bold, GraphicsUnit.Pixel); Status.ForeColor = Color.FromArgb(246, 196, 72); Status.Text = "啟動中";
             var help = new Label { Text = "打過的對手，把滑鼠移到左側他的頭像上就會顯示陣容。\n這個視窗可以縮到最小，關掉就會停止。" };
@@ -334,10 +334,12 @@ namespace BoardPeek
                 all[i].FlatStyle = FlatStyle.Flat; all[i].BackColor = Color.FromArgb(52, 58, 80); all[i].FlatAppearance.BorderColor = Color.FromArgb(96, 102, 124);
                 Controls.Add(all[i]);
             }
-            UpdateButton.SetBounds(d(20), d(252), d(400), d(46)); UpdateButton.FlatStyle = FlatStyle.Flat; UpdateButton.Visible = false;
+            Duo.Text = "雙人小結（打完一場雙人就能看）"; Duo.Enabled = false; Duo.SetBounds(d(20), d(248), d(400), d(42));
+            Duo.FlatStyle = FlatStyle.Flat; Duo.BackColor = Color.FromArgb(52, 58, 80); Duo.FlatAppearance.BorderColor = Color.FromArgb(96, 102, 124); Controls.Add(Duo);
+            UpdateButton.SetBounds(d(20), d(306), d(400), d(46)); UpdateButton.FlatStyle = FlatStyle.Flat; UpdateButton.Visible = false;
             UpdateButton.BackColor = Color.FromArgb(246, 196, 72); UpdateButton.ForeColor = Color.FromArgb(24, 27, 38); UpdateButton.Font = new Font(App.FontName, d(16), FontStyle.Bold, GraphicsUnit.Pixel);
             Controls.Add(UpdateButton);
-            grown = d(316);
+            grown = d(370);
         }
         readonly int grown;
         public void Offer(string version)
@@ -384,6 +386,104 @@ namespace BoardPeek
         }
         public static void Restart() { Process.Start(new ProcessStartInfo(ExePath) { UseShellExecute = false }); }
         public static void CleanUp() { try { File.Delete(ExePath + ".old"); File.Delete(ExePath + ".new"); } catch (Exception) { } }
+    }
+
+    // 雙人小結：誰比較拖
+    static class DuoPainter
+    {
+        static readonly Color Back = Color.FromArgb(24, 27, 38), Ink = Color.FromArgb(244, 240, 228), Dim = Color.FromArgb(170, 176, 196), Grid = Color.FromArgb(52, 58, 80), Base = Color.FromArgb(120, 128, 152);
+        public static readonly Color Mine = Color.FromArgb(57, 135, 229), Mate = Color.FromArgb(217, 89, 38);
+        public const float W = 64, H = 58;
+        static Font F(float px, bool bold) { return new Font(App.FontName, Math.Max(8, px), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel); }
+        public static RectangleF Plot(float u) { return new RectangleF(7 * u, 32.5f * u, 53 * u, 15.5f * u); }
+        const double Top = 3;
+
+        public static string Headline(DuoSummary d)
+        {
+            int? v = d.Verdict;
+            return v == null ? "回合太少，還看不出來" : v == 0 ? "兩個人差不多，沒有誰特別雷" : v < 0 ? "這場比較拖的是你" : "這場比較拖的是隊友";
+        }
+        public static void Draw(Graphics g, DuoSummary d, float u, Func<string, string> name, Func<string, Bitmap> art)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.Clear(Back);
+            using (var big = F(3.6f * u, true)) using (var mid = F(2 * u, false)) using (var small = F(1.7f * u, false)) using (var ink = new SolidBrush(Ink)) using (var dim = new SolidBrush(Dim))
+            using (var right = new StringFormat { Alignment = StringAlignment.Far }) using (var center = new StringFormat { Alignment = StringAlignment.Center })
+            {
+                g.DrawString(d.Place > 0 ? "雙人英雄戰場，第 " + d.Place + " 名" : "雙人英雄戰場", mid, dim, 3 * u, 2 * u);
+                g.DrawString(Headline(d), big, ink, 2.6f * u, 5 * u);
+                Person(g, 3, "你", name(d.MyCard), d.MyAvg, Mine, d.MyCard, u, art);
+                Person(g, 34, "隊友", name(d.MateCard), d.MateAvg, Mate, d.MateCard, u, art);
+
+                g.DrawString("每回合分數", mid, dim, 3 * u, 27.2f * u);
+                var r = Plot(u);
+                for (int i = 0; i <= 3; i++)
+                {
+                    float y = r.Bottom - r.Height * i / 3;
+                    using (var p = new Pen(i == 1 ? Base : Grid, Math.Max(1, u * (i == 1 ? 0.16f : 0.1f)))) g.DrawLine(p, r.X, y, r.Right, y);
+                    g.DrawString(i.ToString(), small, dim, r.X - 1 * u, y - 1.2f * u, right);
+                }
+                float slot = r.Width / Math.Max(1, d.Rounds.Count), gap = Math.Max(2, u * 0.2f), bar = Math.Min(2.2f * u, (slot * 0.76f - gap) / 2);
+                int step = d.Rounds.Count > 14 ? 2 : 1;
+                for (int i = 0; i < d.Rounds.Count; i++)
+                {
+                    float cx = r.X + slot * (i + 0.5f);
+                    Bar(g, d.Rounds[i].Mine, cx - gap / 2 - bar, bar, r, Mine, u); Bar(g, d.Rounds[i].Mate, cx + gap / 2, bar, r, Mate, u);
+                    if (i % step == 0) g.DrawString(d.Rounds[i].Round.ToString(), small, dim, cx, r.Bottom + 0.5f * u, center);
+                }
+                g.DrawString("分數＝打掉的對手隊伍，加上自己剩下的手下。1 分約等於換掉一整隊。\n遇到強隊會偏低，傳牌輔助隊友也沒算進去，參考就好。", small, dim, new RectangleF(3 * u, 52 * u, 59 * u, 5.5f * u));
+            }
+        }
+        static void Bar(Graphics g, double v, float x, float w, RectangleF r, Color c, float u)
+        {
+            if (v < 0) return; // 這回合沒上場
+            float h = Math.Max(u * 0.25f, (float)(Math.Min(Top, v) / Top) * r.Height), y = r.Bottom - h, q = Math.Min(Math.Min(w / 2, h), 0.45f * u);
+            using (var p = new GraphicsPath()) using (var b = new SolidBrush(c))
+            {
+                p.AddArc(x, y, q * 2, q * 2, 180, 90); p.AddArc(x + w - q * 2, y, q * 2, q * 2, 270, 90); p.AddLine(x + w, r.Bottom, x, r.Bottom); p.CloseFigure();
+                g.FillPath(b, p);
+            }
+        }
+        static void Person(Graphics g, float x, string who, string hero, double avg, Color c, string card, float u, Func<string, Bitmap> art)
+        {
+            using (var path = new GraphicsPath()) { var box = new RectangleF(x * u, 13.5f * u, 9 * u, 9 * u); path.AddEllipse(box); Painter.Picture(g, path, box, art(card)); using (var p = new Pen(c, 0.5f * u)) g.DrawPath(p, path); }
+            using (var f = F(2.2f * u, true)) using (var f2 = F(1.8f * u, false)) using (var f3 = F(4.4f * u, true)) using (var ink = new SolidBrush(Ink)) using (var dim = new SolidBrush(Dim)) using (var key = new SolidBrush(c))
+            using (var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                g.FillRectangle(key, (x + 10.4f) * u, 14 * u, 1.4f * u, 1.4f * u);
+                g.DrawString(who, f, ink, (x + 12.2f) * u, 13.1f * u);
+                g.DrawString(hero, f2, dim, new RectangleF((x + 16.8f) * u, 13.4f * u, 11.5f * u, 2.8f * u), one);
+                g.DrawString(avg.ToString("0.0#", CultureInfo.InvariantCulture), f3, ink, (x + 9.8f) * u, 16.2f * u);
+                g.DrawString("平均分", f2, dim, (x + 20.4f) * u, 18.9f * u);
+            }
+        }
+    }
+
+    class DuoWindow : Form
+    {
+        readonly DuoSummary d; readonly Func<string, string> name; readonly Art art; readonly float u; readonly bool quiet;
+        readonly ToolTip tip = new ToolTip(); int over = -1;
+        readonly System.Windows.Forms.Timer redraw = new System.Windows.Forms.Timer { Interval = 700 };
+        public DuoWindow(DuoSummary s, Func<string, string> names, Art a, Icon icon, Rectangle screen, bool auto)
+        {
+            d = s; name = names; art = a; quiet = auto; u = Math.Max(8, Math.Min(screen.Height * 0.0105f, 16));
+            Text = "BoardPeek 雙人小結"; Icon = icon; FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; TopMost = true; ShowInTaskbar = false;
+            AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; ClientSize = new Size((int)(DuoPainter.W * u), (int)(DuoPainter.H * u)); StartPosition = FormStartPosition.Manual;
+            Location = new Point(screen.X + (screen.Width - Width) / 2, screen.Y + (screen.Height - Height) / 2);
+            redraw.Tick += (o, e) => Invalidate(); redraw.Start(); FormClosed += (o, e) => { redraw.Stop(); tip.Dispose(); };
+            MouseMove += (o, e) =>
+            {
+                var r = DuoPainter.Plot(u); int i = r.Contains(e.Location) ? (int)((e.X - r.X) / (r.Width / d.Rounds.Count)) : -1;
+                if (i == over || i >= d.Rounds.Count) return;
+                over = i;
+                if (i < 0) tip.Hide(this);
+                else tip.Show("第 " + d.Rounds[i].Round + " 回合\n你：" + Say(d.Rounds[i].Mine) + "\n隊友：" + Say(d.Rounds[i].Mate), this, e.X + 14, e.Y + 14);
+            };
+        }
+        static string Say(double v) { return v < 0 ? "沒上場" : v.ToString("0.0#", CultureInfo.InvariantCulture) + " 分"; }
+        protected override bool ShowWithoutActivation { get { return quiet; } }
+        protected override void OnPaint(PaintEventArgs e) { DuoPainter.Draw(e.Graphics, d, u, name, art.Get); }
+        protected override void OnPaintBackground(PaintEventArgs e) { }
     }
 
     // 桌面捷徑：第一次執行時建立；程式換了資料夾才會重建。使用者自己刪掉就不再放回去
@@ -488,6 +588,7 @@ namespace BoardPeek
             window.Demo.Click += (s, e) => Demo();
             window.Adjust.Click += (s, e) => Adjust();
             window.Reset.Click += (s, e) => { strip = new Strip(); strip.Save(); };
+            window.Duo.Click += (s, e) => ShowDuo(false);
             window.Folder.Click += (s, e) => PickFolder();
             window.UpdateButton.Click += (s, e) => ApplyUpdate();
             window.FormClosed += (s, e) => { quit = true; ExitThread(); };
@@ -606,9 +707,27 @@ namespace BoardPeek
             });
         }
 
+        int duoSeen; DuoWindow duo;
+        void CheckDuo()
+        {
+            bool has, now; 
+            if (!Monitor.TryEnter(gate, 20)) return;
+            try { has = log.LastDuo != null; now = log.DuoGames != duoSeen; duoSeen = log.DuoGames; } finally { Monitor.Exit(gate); }
+            if (has && !window.Duo.Enabled) { window.Duo.Enabled = true; window.Duo.Text = "看上一場雙人小結"; }
+            if (now) { App.Note("雙人對局結束，顯示小結"); ShowDuo(true); }
+        }
+        void ShowDuo(bool auto)
+        {
+            DuoSummary d; var names = new Dictionary<string, string>();
+            lock (gate) { d = log.LastDuo; if (d == null) return; foreach (var c in new[] { d.MyCard, d.MateCard }) names[c] = log.NameOf(c); }
+            if (duo != null && !duo.IsDisposed) duo.Close();
+            duo = new DuoWindow(d, c => names[c], art, window.Icon, AnyArea(), auto);
+            duo.Show();
+        }
+
         void ReadLoop()
         {
-            Tail tail = null; DateTime look = DateTime.MinValue;
+            bool fresh = false; Tail tail = null; DateTime look = DateTime.MinValue;
             while (!quit)
             {
                 try
@@ -619,9 +738,9 @@ namespace BoardPeek
                         string d = GameFiles.InstallDir();
                         if (d != null) install = d;
                         string f = install == null ? null : GameFiles.LatestPowerLog(install);
-                        if (f != null && (tail == null || tail.Path != f)) { tail = new Tail(f); logPath = f; lock (gate) log.Truncated = false; }
+                        if (f != null && (tail == null || tail.Path != f)) { tail = new Tail(f); fresh = true; logPath = f; lock (gate) log.Truncated = false; }
                     }
-                    if (tail != null) lock (gate) tail.Read(log.Line);
+                    if (tail != null) lock (gate) { tail.Read(log.Line); if (fresh) { fresh = false; duoSeen = log.DuoGames; } } // 補讀舊記錄時不跳小結
                 }
                 catch (IOException) { }
                 catch (Exception x) { Fail(x); }
@@ -635,6 +754,7 @@ namespace BoardPeek
             {
                 statusAt = DateTime.UtcNow; string now = Status();
                 if (now != lastStatus) { lastStatus = now; window.Status.Text = now; App.Note(now); }
+                CheckDuo();
             }
             if (DateTime.UtcNow < demoUntil) { if (art.Changed) { art.Changed = false; panel.Invalidate(); } return; }
             Rectangle game = GameArea();
@@ -747,6 +867,9 @@ namespace BoardPeek
                             System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle);
                 var size = Painter.Measure(DemoRows(), 10);
                 using (var b = new Bitmap(size.Width, size.Height)) using (var g = Graphics.FromImage(b)) Painter.Draw(g, DemoRows(), 10, x => null);
+                var duo = new DuoSummary { MyCard = "a", MateCard = "b", Place = 2 };
+                for (int i = 1; i < 9; i++) duo.Rounds.Add(new DuoRound { Round = i, Mine = i % 3, Mate = i == 4 ? -1 : 0.5 });
+                using (var b = new Bitmap(700, 700)) using (var g = Graphics.FromImage(b)) DuoPainter.Draw(g, duo, 10, x => x, x => null);
                 string link = Path.GetFullPath("selftest.lnk"), exe = Application.ExecutablePath;
                 Shortcut.Create(link, exe);
                 if (!File.Exists(link) || !Shortcut.TargetOf(link).Equals(exe, StringComparison.OrdinalIgnoreCase)) throw new Exception("捷徑指到的位置不對");

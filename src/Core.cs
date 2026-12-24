@@ -46,8 +46,80 @@ namespace BoardPeek
         public bool Me;
     }
 
+    // 雙人模式：每回合兩個人各自打得如何
+    public class DuoRound { public int Round; public double Mine = -1, Mate = -1; }
+    public class DuoSummary
+    {
+        public string MyCard, MateCard; public int Place;
+        public List<DuoRound> Rounds = new List<DuoRound>();
+        static double Avg(IEnumerable<double> v) { var a = v.Where(x => x >= 0).ToList(); return a.Count == 0 ? 0 : a.Average(); }
+        public double MyAvg { get { return Avg(Rounds.Select(r => r.Mine)); } }
+        public double MateAvg { get { return Avg(Rounds.Select(r => r.Mate)); } }
+        // -1 = 你比較拖，1 = 隊友比較拖，0 = 差不多，null = 回合太少
+        public int? Verdict
+        {
+            get
+            {
+                if (Rounds.Count(r => r.Mine >= 0) < 4 || Rounds.Count(r => r.Mate >= 0) < 4) return null;
+                double d = MyAvg - MateAvg;
+                return Math.Abs(d) < 0.15 ? 0 : d < 0 ? -1 : 1;
+            }
+        }
+    }
+
+    // 算法：每段戰鬥看「誰在場」打掉對手多少場面，再加上自己最後剩多少。
+    // 剛好換掉一整隊、自己也倒了 = 1.0
+    class DuoMeter
+    {
+        readonly Func<int, double> board; readonly int me, foe;
+        string f, e; bool armed, open; double f0, e0, f1, e1; bool seen;
+        readonly Dictionary<string, double> full = new Dictionary<string, double>();
+        readonly Dictionary<string, double[]> now = new Dictionary<string, double[]>();
+        public readonly Dictionary<int, Dictionary<int, double>> Scores = new Dictionary<int, Dictionary<int, double>>(); // 回合 -> 玩家 -> 分數
+        public DuoMeter(int mePid, int foePid, Func<int, double> value) { me = mePid; foe = foePid; board = value; }
+
+        public void StartRound() { f = me.ToString(); e = null; armed = open = seen = false; full.Clear(); now.Clear(); }
+        public void Swap(bool friend, string who)
+        {
+            if (friend && who == f) return;
+            Close(board(me), board(foe));
+            if (friend) f = who; else e = who;
+            armed = true;
+        }
+        public void TopBlock() // 換人那段資料結束、下一段開始：這時雙方場面才完整
+        {
+            if (!armed || f == null || e == null) return;
+            armed = false; open = true; seen = false; f0 = board(me); e0 = board(foe);
+            if (!full.ContainsKey("f" + f)) full["f" + f] = Math.Max(1, f0);
+            if (!full.ContainsKey("e" + e)) full["e" + e] = Math.Max(1, e0);
+        }
+        public void After() { if (open) { f1 = board(me); e1 = board(foe); seen = true; } }
+        void Close(double fLeft, double eLeft)
+        {
+            if (!open) return;
+            open = false;
+            double[] v; if (!now.TryGetValue(f, out v)) now[f] = v = new double[2];
+            v[0] += Clamp((e0 - eLeft) / full["e" + e]); v[1] = Clamp(fLeft / full["f" + f]);
+        }
+        static double Clamp(double x) { return Math.Max(0, Math.Min(1, x)); }
+        public void EndRound(int round)
+        {
+            if (seen) Close(f1, e1); else open = false; // 用清場之前的場面，不把清場算成打倒
+            if (now.Count > 0)
+            {
+                var r = new Dictionary<int, double>(); int pid;
+                foreach (var kv in now) if (int.TryParse(kv.Key, out pid)) r[pid] = kv.Value[0] + kv.Value[1];
+                Scores[round] = r;
+            }
+            now.Clear(); full.Clear(); armed = false; e = null;
+        }
+    }
+
     public class LogParser
     {
+        readonly HashSet<int> inPlay = new HashSet<int>();
+        DuoMeter meter, oldMeter; bool sawShown, shownDone, doneNow;
+        public DuoSummary LastDuo; public int DuoGames; // 每打完一場雙人就加一
         Dictionary<int, Entity> ents = new Dictionary<int, Entity>();
         Dictionary<int, int> shownPlace = new Dictionary<int, int>(); // 跟著動畫走的名次
         Dictionary<string, string> names = new Dictionary<string, string>();
@@ -59,7 +131,8 @@ namespace BoardPeek
         Entity dummyPlayer; int pendingPid;
 
         public int Turn;
-        public bool InBattlegrounds, Duos, Truncated, Finished;
+        public bool InBattlegrounds, Duos, Truncated;
+        public bool Finished { get { return sawShown ? shownDone : doneNow; } } // 以畫面播到哪裡為準，不提早爆雷
         public event Action<Snapshot> Recorded;
 
         public int Round { get { return (Turn + 1) / 2; } }
@@ -101,6 +174,19 @@ namespace BoardPeek
             if (pendingHero != null && top && (s.StartsWith("BLOCK_") || s.StartsWith("SUB_SPELL_END") || s.IndexOf(" tag=STEP ") >= 0))
                 Commit();
 
+            // 英雄出手 = 這回合分出勝負，之後遊戲會還原場面，所以在這裡結算
+            if (meter != null && Turn % 2 == 0 && (s.StartsWith("BLOCK_START BlockType=ATTACK Entity=[") || s.StartsWith("BLOCK_START BlockType=1 Entity=[")))
+            {
+                int z = s.IndexOf("] EffectCardId", StringComparison.Ordinal);
+                Entity a = z > 0 ? Find(s.Substring(s.IndexOf('['), z - s.IndexOf('[') + 1)) : null;
+                if (a != null && a.Str("CARDTYPE") == "HERO") meter.EndRound(Turn / 2);
+            }
+            if (meter != null && top && Turn % 2 == 0)
+            {
+                if (s.StartsWith("BLOCK_START")) meter.TopBlock();
+                else if (s.StartsWith("BLOCK_END") || s.StartsWith("SUB_SPELL_END")) meter.After();
+            }
+
             if (s.StartsWith("tag="))
             {
                 string k, v;
@@ -126,7 +212,7 @@ namespace BoardPeek
             if (s.StartsWith("FULL_ENTITY - Creating ID="))
             {
                 int sp = s.IndexOf(' ', 26), id;
-                if (sp > 0 && int.TryParse(s.Substring(26, sp - 26), out id)) { cur = Ent(id); cur.Tags.Clear(); cur.CardId = After(s, "CardID="); }
+                if (sp > 0 && int.TryParse(s.Substring(26, sp - 26), out id)) { cur = Ent(id); cur.Tags.Clear(); inPlay.Remove(id); cur.CardId = After(s, "CardID="); }
                 return;
             }
             if (s.StartsWith("SHOW_ENTITY - Updating Entity=") || s.StartsWith("CHANGE_ENTITY - Updating Entity="))
@@ -151,15 +237,21 @@ namespace BoardPeek
         void SetTag(Entity e, string k, string v)
         {
             e.Tags[k] = v;
+            if (k == "ZONE") { if (v == "PLAY") inPlay.Add(e.Id); else inPlay.Remove(e.Id); }
             if (e == mePlayer && v != "0" && (k == "BACON_DUO_TEAMMATE_PLAYER_ID" || k == "2939")) Duos = InBattlegrounds = true;
             if (e == game)
             {
-                if (k == "TURN") int.TryParse(v, out Turn);
-                else if ((k == "STATE" && v == "COMPLETE") || (k == "STEP" && v == "FINAL_GAMEOVER")) Finished = true;
+                if (k == "TURN")
+                {
+                    int.TryParse(v, out Turn);
+                    if (Duos && meter == null && me > 0 && dummy > 0) meter = new DuoMeter(me, dummy, BoardValue);
+                    if (meter != null && Turn % 2 == 0) meter.StartRound();
+                }
+                else if ((k == "STATE" && v == "COMPLETE") || (k == "STEP" && v == "FINAL_GAMEOVER")) { doneNow = true; if (meter != null) meter.EndRound(Turn / 2); }
                 else if (k == "GAME_SEED" || k == "2042")
                 {
                     seed = v;
-                    if (v == oldSeed && v != "0") snaps = oldSnaps; // 同一場斷線重連，保留先前記錄
+                    if (v == oldSeed && v != "0") { snaps = oldSnaps; meter = oldMeter; } // 同一場斷線重連，保留先前記錄
                 }
             }
         }
@@ -170,17 +262,58 @@ namespace BoardPeek
             snaps = new Dictionary<int, Snapshot>();
             ents.Clear(); shownPlace.Clear();
             cur = curShown = game = mePlayer = pendingHero = null;
-            me = dummy = nextOpp = -1; dummyPlayer = null; Turn = 0; Finished = false; InBattlegrounds = Duos = false;
+            me = dummy = nextOpp = -1; dummyPlayer = null; Turn = 0; doneNow = shownDone = sawShown = false; oldMeter = meter; meter = null; inPlay.Clear(); InBattlegrounds = Duos = false;
         }
 
         // 對面換上一位真正的對手（帶有 PLAYER_ID）時，準備拍下陣容
         void HeroChanged(string v)
         {
             int id; Entity h;
-            if (!int.TryParse(v, out id) || !ents.TryGetValue(id, out h) || h.Int("CONTROLLER") != dummy) return;
+            if (!int.TryParse(v, out id) || !ents.TryGetValue(id, out h)) return;
+            if (meter != null && Turn % 2 == 0) Meter(h);
+            if (h.Int("CONTROLLER") != dummy) return;
             Commit();
             pendingPid = WhoIs(h);
             pendingHero = pendingPid > 0 ? h : null;
+        }
+
+        void Meter(Entity h)
+        {
+            int pid = h.Int("PLAYER_ID"), c = h.Int("CONTROLLER");
+            if (c == me) { if (pid > 0) meter.Swap(true, pid.ToString()); }
+            else if (c == dummy)
+            {
+                bool ghost = h.CardId.IndexOf("KelThuzad") >= 0 || h.CardId.IndexOf("Deathwhisper") >= 0;
+                if (pid > 0 && pid != dummy) meter.Swap(false, pid.ToString());
+                else if (ghost) meter.Swap(false, h.CardId);
+                else meter.EndRound(Turn / 2);
+            }
+        }
+        double BoardValue(int controller)
+        {
+            double sum = 0;
+            foreach (int id in inPlay)
+            {
+                Entity e; if (!ents.TryGetValue(id, out e)) continue;
+                if (e.Str("CARDTYPE") == "MINION" && e.Int("CONTROLLER") == controller) sum += e.Int("ATK") + Math.Max(0, e.Int("HEALTH") - e.Int("DAMAGE"));
+            }
+            return sum;
+        }
+        void FinishDuo()
+        {
+            if (!Duos || meter == null) return;
+            var team = Leaderboard().FirstOrDefault(x => x.Any(r => r.Me));
+            var mate = team == null ? null : team.FirstOrDefault(r => !r.Me);
+            if (mate == null || meter.Scores.Count == 0) return;
+            var d = new DuoSummary { MyCard = team.First(r => r.Me).CardId, MateCard = mate.CardId, Place = (int)Math.Round(team.Average(r => r.Place)) };
+            foreach (var kv in meter.Scores.OrderBy(x => x.Key))
+            {
+                double a, b; var row = new DuoRound { Round = kv.Key };
+                if (kv.Value.TryGetValue(me, out a)) row.Mine = a;
+                if (kv.Value.TryGetValue(mate.PlayerId, out b)) row.Mate = b;
+                d.Rounds.Add(row);
+            }
+            LastDuo = d; DuoGames++;
         }
 
         // 這個戰鬥英雄是左側的哪一位？-1 = 酒保或已淘汰玩家的替身，不記
@@ -225,6 +358,8 @@ namespace BoardPeek
         {
             string s = raw.Trim();
             Learn(s);
+            sawShown = true;
+            if (!shownDone && s.StartsWith("TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE")) { shownDone = true; FinishDuo(); }
             if (s.StartsWith("tag="))
             {
                 string k, v; int n;
