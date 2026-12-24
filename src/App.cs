@@ -17,7 +17,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("BoardPeek")]
-[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
 
 namespace BoardPeek
 {
@@ -386,6 +386,40 @@ namespace BoardPeek
         public static void CleanUp() { try { File.Delete(ExePath + ".old"); File.Delete(ExePath + ".new"); } catch (Exception) { } }
     }
 
+    // 桌面捷徑：第一次執行時建立；程式換了資料夾才會重建。使用者自己刪掉就不再放回去
+    static class Shortcut
+    {
+        static string Mark { get { return Path.Combine(App.Home, "shortcut.txt"); } }
+        public static void Ensure()
+        {
+            string exe = Application.ExecutablePath;
+            if (exe.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase))
+            {
+                App.Note("從暫存資料夾執行，不建立捷徑");
+                MessageBox.Show("看起來是直接從壓縮檔裡執行的。\n\n請先把 BoardPeek.zip 解壓縮到固定的資料夾再打開，桌面捷徑和自動更新才能用。", "BoardPeek");
+                return;
+            }
+            if (File.Exists(Mark) && File.ReadAllText(Mark).Trim().Equals(exe, StringComparison.OrdinalIgnoreCase)) return;
+            Create(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "BoardPeek.lnk"), exe);
+            File.WriteAllText(Mark, exe);
+            App.Note("已建立桌面捷徑");
+        }
+        public static void Create(string link, string exe)
+        {
+            object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            object lnk = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { link });
+            Action<string, string> set = (k, v) => lnk.GetType().InvokeMember(k, BindingFlags.SetProperty, null, lnk, new object[] { v });
+            set("TargetPath", exe); set("WorkingDirectory", Path.GetDirectoryName(exe)); set("Description", "爐石英雄戰場：看對手上次的陣容");
+            lnk.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
+        }
+        public static string TargetOf(string link)
+        {
+            object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            object lnk = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { link });
+            return (string)lnk.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, lnk, null);
+        }
+    }
+
     static class GameFiles
     {
         public static string LogConfig { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Blizzard", "Hearthstone", "log.config"); } }
@@ -459,6 +493,7 @@ namespace BoardPeek
             window.FormClosed += (s, e) => { quit = true; ExitThread(); };
             window.Show(); // 先讓視窗出現，再做其他事
             App.Note("視窗已開啟");
+            try { Shortcut.Ensure(); } catch (Exception x) { App.Note("桌面捷徑沒有建立：" + x.Message); }
             Setup();
             new Thread(ReadLoop) { IsBackground = true }.Start();
             new Thread(UpdateLoop) { IsBackground = true }.Start();
@@ -712,6 +747,9 @@ namespace BoardPeek
                             System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle);
                 var size = Painter.Measure(DemoRows(), 10);
                 using (var b = new Bitmap(size.Width, size.Height)) using (var g = Graphics.FromImage(b)) Painter.Draw(g, DemoRows(), 10, x => null);
+                string link = Path.GetFullPath("selftest.lnk"), exe = Application.ExecutablePath;
+                Shortcut.Create(link, exe);
+                if (!File.Exists(link) || !Shortcut.TargetOf(link).Equals(exe, StringComparison.OrdinalIgnoreCase)) throw new Exception("捷徑指到的位置不對");
                 return 0;
             }
             catch (Exception x) { File.WriteAllText("selftest-error.txt", x.ToString()); return 1; }

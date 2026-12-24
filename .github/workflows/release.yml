@@ -19,7 +19,7 @@ jobs:
       - name: 編譯
         shell: pwsh
         run: |
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /out:BoardPeek.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll src\Core.cs src\App.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /win32icon:src\icon.ico /out:BoardPeek.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll src\Core.cs src\App.cs
           if ($LASTEXITCODE) { exit 1 }
       - name: 在 Windows 上試跑
         shell: pwsh
