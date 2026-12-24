@@ -28,4 +28,4 @@
 
 - `src/Core.cs`：讀記錄、記住陣容
 - `src/App.cs`：視窗和畫面
-- 改 `App.cs` 裡的版本號，再推送 `v` 開頭的標籤，會自動編譯並發佈新版
+- 發佈新版：先改 `App.cs` 裡的版本號，再到 Actions 的「發佈新版」按 Run workflow

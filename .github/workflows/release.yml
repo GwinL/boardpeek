@@ -1,9 +1,10 @@
-# 推送 v 開頭的版本標籤（例如 v0.3）時，在 Windows 上編譯、檢查，並發佈下載檔
-name: release
+# 每次改程式都在 Windows 上編譯、檢查。
+# 在 Actions 頁面按 Run workflow，才會發佈新版
+name: 發佈新版
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -26,16 +27,15 @@ jobs:
           $p = Start-Process .\BoardPeek.exe -ArgumentList '--selftest' -PassThru -Wait
           if ($p.ExitCode) { Get-Content selftest-error.txt; exit 1 }
       - name: 打包並發佈
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = [Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD\BoardPeek.exe").FileVersion -replace '\.0$', ''
-          if ("v$v" -ne $env:GITHUB_REF_NAME) { Write-Error "版本不一致：程式是 $v，標籤是 $env:GITHUB_REF_NAME"; exit 1 }
           $hash = (Get-FileHash BoardPeek.exe -Algorithm SHA256).Hash
           [IO.File]::WriteAllText("$PWD\version.txt", "$v`n$hash`n")
           New-Item -ItemType Directory BoardPeek | Out-Null
           Copy-Item BoardPeek.exe, README.md BoardPeek
           Compress-Archive BoardPeek BoardPeek.zip
-          gh release create $env:GITHUB_REF_NAME BoardPeek.zip BoardPeek.exe version.txt --repo $env:GITHUB_REPOSITORY --title "BoardPeek $env:GITHUB_REF_NAME" --generate-notes
+          gh release create "v$v" BoardPeek.zip BoardPeek.exe version.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "BoardPeek $v" --generate-notes
